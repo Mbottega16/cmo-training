@@ -114,6 +114,15 @@ create table if not exists public.films (
   drawings jsonb not null default '[]'
 );
 
+-- The coach's template library: teaching clips that cycle in the coach's film studio. Staff only (policies below).
+create table if not exists public.templates (
+  id text primary key,
+  title text not null check (length(title) between 1 and 120),
+  category text not null check (length(category) between 1 and 60),
+  video_key text not null check (video_key like 'templates/%'),
+  added_at timestamptz not null default now()
+);
+
 create table if not exists public.coach_notes (
   id text primary key default ('c_' || replace(gen_random_uuid()::text, '-', '')),
   player_id text not null references public.players (id) on delete cascade,
@@ -483,6 +492,7 @@ alter table public.sessions enable row level security;
 alter table public.bookings enable row level security;
 alter table public.homework enable row level security;
 alter table public.films enable row level security;
+alter table public.templates enable row level security;
 alter table public.coach_notes enable row level security;
 alter table public.notify_prefs enable row level security;
 alter table public.invite_attempts enable row level security; -- no policies: only the functions above touch it
@@ -533,6 +543,10 @@ create policy films_update on public.films for update to authenticated using (pu
 drop policy if exists films_delete on public.films;
 create policy films_delete on public.films for delete to authenticated using (public.is_staff());
 
+-- Templates: the coach and the owner only. Athletes never see them; the coach copies a clip into an athlete's film.
+drop policy if exists templates_staff on public.templates;
+create policy templates_staff on public.templates for all to authenticated using (public.is_staff()) with check (public.is_staff());
+
 drop policy if exists coach_notes_all on public.coach_notes;
 create policy coach_notes_all on public.coach_notes for all to authenticated using (public.is_staff()) with check (public.is_staff());
 
@@ -544,14 +558,18 @@ revoke execute on function public._refund_refilled(text) from public, anon, auth
 revoke execute on function public._expire_grace_all() from public, anon, authenticated;
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
 
--- 7. File storage: films/<athlete id>/... and memos/<athlete id>/... (free plan: 50 MB per file, 1 GB total)
+-- 7. File storage: films/<athlete id>/..., memos/<athlete id>/... and templates/... (free plan: 50 MB per file,
+-- 1 GB total). Athletes read only films and memos in their own folder; templates are staff only.
 insert into storage.buckets (id, name, public, file_size_limit)
 values ('media', 'media', false, 52428800)
 on conflict (id) do nothing;
 
 drop policy if exists media_read on storage.objects;
 create policy media_read on storage.objects for select to authenticated
-  using (bucket_id = 'media' and (public.is_staff() or (storage.foldername(name))[2] = public.my_player_id()));
+  using (bucket_id = 'media' and (
+    public.is_staff()
+    or ((storage.foldername(name))[1] in ('films', 'memos') and (storage.foldername(name))[2] = public.my_player_id())
+  ));
 drop policy if exists media_insert on storage.objects;
 create policy media_insert on storage.objects for insert to authenticated with check (bucket_id = 'media' and public.is_staff());
 drop policy if exists media_update on storage.objects;
@@ -564,6 +582,14 @@ do $$
 begin
   alter publication supabase_realtime add table public.players, public.sessions, public.bookings, public.homework,
     public.films, public.coach_notes, public.notify_prefs, public.settings;
+exception when others then
+  raise notice 'Realtime publication not changed (%). Re-running is fine.', sqlerrm;
+end $$;
+
+-- Added later, so its own step: re-running the line above fails as soon as one table is already published.
+do $$
+begin
+  alter publication supabase_realtime add table public.templates;
 exception when others then
   raise notice 'Realtime publication not changed (%). Re-running is fine.', sqlerrm;
 end $$;

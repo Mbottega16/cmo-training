@@ -4,6 +4,7 @@ import type { AppStore } from '../store';
 import { TabBar, type TabItem } from '../components/Navigation';
 import { CoachFloorMode } from '../components/CoachFloorMode';
 import { FilmBreakdownStudio } from '../components/FilmBreakdownStudio';
+import { CoachFilmTab, type CoachFilmView } from '../components/CoachFilmTab';
 import { VirtualMeetingRoom } from '../components/VirtualMeetingRoom';
 import { CancellationEngine } from '../components/CancellationEngine';
 import { CoachManage } from '../components/CoachManage';
@@ -22,10 +23,15 @@ const COACH_TABS = ['floor', 'film', 'room', 'policy', 'manage'] as const;
 type CoachTab = (typeof COACH_TABS)[number];
 const COACH_TITLES: Record<CoachTab, string> = { floor: 'Floor Mode', film: 'Film Studio', room: 'Video Room', policy: 'Cancellations', manage: 'Manage' };
 
-/** The coach's screens. Address: <prefix>/<tab>/<athleteId?> (prefix is empty on the coach page, "coach" on the dev page). */
+/**
+ * The coach's screens. Address: <prefix>/<tab>/<athleteId?> (prefix is empty on the coach page, "coach" on the dev
+ * page). The Film tab adds "/templates" for the template library.
+ */
 export function coachScreens(store: AppStore, parts: string[], go: Go, prefix: string[]): Screens {
   const { state } = store;
   const tab: CoachTab = (COACH_TABS as readonly string[]).includes(parts[0]) ? (parts[0] as CoachTab) : 'floor';
+  // "templates" can sit where the athlete would be when there are no athletes yet.
+  const filmView: CoachFilmView = parts.slice(1, 3).includes('templates') ? 'templates' : 'athlete';
   const athleteId = state.players.some(p => p.id === parts[1]) ? parts[1] : state.players[0]?.id ?? '';
   const keepAthlete = parts[1] && state.players.some(p => p.id === parts[1]) ? parts[1] : '';
   const pending = state.bookings.filter(b => b.status === 'cancelled_late').length;
@@ -49,11 +55,21 @@ export function coachScreens(store: AppStore, parts: string[], go: Go, prefix: s
   const pick = (id: string) => go([...prefix, tab, id], { scroll: false });
   const content =
     tab === 'floor' ? <CoachFloorMode store={store} /> :
-    tab === 'film' ? <FilmBreakdownStudio store={store} mode="coach" athleteId={athleteId} onAthleteChange={pick} /> :
+    tab === 'film' ? (
+      <CoachFilmTab
+        store={store}
+        athleteId={athleteId}
+        view={filmView}
+        hrefs={{ athlete: toHash([...prefix, 'film', keepAthlete]), templates: toHash([...prefix, 'film', athleteId, 'templates']) }}
+        onAthleteChange={pick}
+        onViewChange={(view, id) => go([...prefix, 'film', id ?? athleteId, view === 'templates' ? 'templates' : ''], { scroll: false })}
+      />
+    ) :
     tab === 'room' ? <VirtualMeetingRoom store={store} mode="coach" athleteId={athleteId} onAthleteChange={pick} inviteLink={pageUrl('athlete', ['room', athleteId])} /> :
     tab === 'policy' ? <CancellationEngine store={store} /> :
     <CoachManage store={store} />;
-  return { title: COACH_TITLES[tab], tabBar: <TabBar tabs={tabs} label="Coach sections" />, content };
+  const title = tab === 'film' && filmView === 'templates' ? 'Templates' : COACH_TITLES[tab];
+  return { title, tabBar: <TabBar tabs={tabs} label="Coach sections" />, content };
 }
 
 const ATHLETE_TABS = ['portal', 'film', 'room'] as const;

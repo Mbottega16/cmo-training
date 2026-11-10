@@ -109,6 +109,16 @@ export interface FilmReview {
   drawings: DrawingFrame[];
 }
 
+/** A teaching clip in the coach's template library. Only the coach and the owner see these. */
+export interface TemplateClip {
+  id: string;
+  title: string;
+  category: string; // a drill category, e.g. "Ball Handling", or the coach's own word
+  videoUrl?: string; // the site's own sample clip (demo only)
+  videoKey?: string; // or a clip the coach uploaded: templates/<id> in the media store
+  addedAt: string;
+}
+
 export interface CoachNote {
   id: string;
   playerId: string;
@@ -142,6 +152,8 @@ export interface DemoState {
   bookings: Booking[];
   homework: HomeworkAssignment[];
   films: FilmReview[];
+  /** The coach's template library, oldest first (the order it cycles in). Empty for athletes on the backend. */
+  templates: TemplateClip[];
   coachNotes: CoachNote[];
   notifyPrefs: Record<string, NotifyPrefs>;
   settings: Settings;

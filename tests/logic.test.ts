@@ -18,8 +18,12 @@ import {
   undoStroke,
   waiveLateCancel,
   weeklyStarts,
-  MAX_REPEAT_WEEKS
+  MAX_REPEAT_WEEKS,
+  cycleIndex,
+  templateCategories,
+  upgradeSaved
 } from '../src/logic.ts';
+import type { TemplateClip } from '../src/types.ts';
 import type { DemoState, Settings, Stroke } from '../src/types.ts';
 
 const NOW = new Date('2026-11-03T15:00:00Z');
@@ -292,6 +296,61 @@ test('weekly repeats keep the local start time across daylight-saving changes', 
     assert.deepEqual(fall.map(d => [d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()]), [[9, 30, 18, 30], [10, 6, 18, 30]]);
     assert.equal(fall[1].getTime() - fall[0].getTime(), WEEK + HOUR);
   });
+});
+
+const clip = (id: string, category = 'Ball Handling'): TemplateClip => ({ id, title: id, category, videoKey: `templates/${id}`, addedAt: NOW.toISOString() });
+
+test('template rotation wraps round both ends, and an index past the end still lands in the list', () => {
+  assert.equal(cycleIndex(3, 0, 1), 1);
+  assert.equal(cycleIndex(3, 2, 1), 0, 'after the last clip comes the first');
+  assert.equal(cycleIndex(3, 0, -1), 2, 'before the first clip comes the last');
+  assert.equal(cycleIndex(1, 0, 1), 0, 'one clip repeats itself');
+  assert.equal(cycleIndex(0, 0, 1), 0, 'an empty library does not break');
+  assert.equal(cycleIndex(2, 5, 1), 0, 'a clip was removed under the player');
+});
+
+test('templates: adding checks title, category and clip; new clips go last; removing takes one out', () => {
+  const s = createSeed(NOW);
+  const fresh = { ...clip('t_new'), title: '  Two-ball pound  ' };
+  const added = applyCommand(s, { type: 'template.add', template: fresh }, NOW);
+  assert.equal(added.ok, true, added.message);
+  assert.equal(added.state.templates.at(-1)!.title, 'Two-ball pound', 'title trimmed and placed last in the rotation');
+  assert.equal(applyCommand(added.state, { type: 'template.add', template: fresh }, NOW).ok, false, 'no duplicates');
+  for (const [label, bad] of [
+    ['blank title', { ...fresh, title: '   ' }],
+    ['blank category', { ...fresh, category: '' }],
+    ['no clip', { ...fresh, videoKey: undefined }],
+    ['clip outside templates/', { ...fresh, videoKey: 'films/p1/x' }]
+  ] as const) {
+    assert.equal(applyCommand(s, { type: 'template.add', template: bad }, NOW).ok, false, label);
+  }
+  const removed = applyCommand(added.state, { type: 'template.remove', templateId: 't_new' }, NOW);
+  assert.equal(removed.ok, true);
+  assert.deepEqual(removed.state.templates.map(t => t.id), s.templates.map(t => t.id));
+  assert.equal(applyCommand(removed.state, { type: 'template.remove', templateId: 't_new' }, NOW).ok, false);
+});
+
+test("template categories: the standard drill groups first, then the coach's own A to Z, with counts", () => {
+  const list = templateCategories([clip('a', 'Zone press'), clip('b', 'Defense'), clip('c', 'Ball Handling'), clip('d', 'Defense'), clip('e', 'Agility ladder')]);
+  assert.deepEqual(list, [
+    { name: 'Ball Handling', count: 1 },
+    { name: 'Defense', count: 2 },
+    { name: 'Agility ladder', count: 1 },
+    { name: 'Zone press', count: 1 }
+  ]);
+});
+
+test('saved demo data from version 4 keeps its work and gains the template library; every template needs a clip', () => {
+  const v5 = createSeed(NOW);
+  const { templates, ...rest } = structuredClone(v5);
+  const v4 = { ...rest, version: 4, sessions: [...v5.sessions, { ...v5.sessions[0], id: 's_mine', title: 'My own session' }] };
+  const upgraded = upgradeSaved(v4, templates);
+  assert.equal(isValidState(upgraded, STATE_VERSION), true);
+  assert.ok((upgraded as typeof v5).sessions.some(s => s.id === 's_mine'), 'the work saved before the upgrade is still there');
+  assert.equal(upgradeSaved(v5, []), v5, 'current data is left alone');
+  const damaged = structuredClone(v5);
+  delete (damaged.templates[0] as { videoUrl?: string }).videoUrl;
+  assert.equal(isValidState(damaged, STATE_VERSION), false, 'a template without a clip is untrusted');
 });
 
 test('weekly repeats: one session per week, same weekday, between 1 and the maximum', () => {

@@ -1,17 +1,20 @@
 import type { DemoState } from '../types';
 import type { Backend, CommandResult, SignalChannel } from './types';
 import { createSeed, STATE_VERSION } from '../seed';
-import { applyCommand, expireGraceWindows, isValidState, type Command } from '../logic';
+import { applyCommand, expireGraceWindows, isValidState, upgradeSaved, type Command } from '../logic';
 import { clearMedia, deleteMedia, getMedia, putMedia } from '../media';
 import { now } from '../clock';
 
 export const STORAGE_KEY = 'cmo-training-demo';
 const LOCK_NAME = 'cmo-training-state';
 
+/** Older saved demo data, brought up to date (see upgradeSaved in logic.ts). */
+const upgrade = (value: unknown) => upgradeSaved(value, createSeed(now()).templates);
+
 function readSaved(raw: string | null): DemoState | null {
   if (!raw) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed = upgrade(JSON.parse(raw));
     return isValidState(parsed, STATE_VERSION) ? parsed : null;
   } catch {
     return null;
@@ -101,7 +104,16 @@ export function createLocalBackend(): Backend {
     dispatch(cmd: Command) {
       return withLock(() => commit(s => applyCommand(s, cmd, now())));
     },
-    media: { put: putMedia, get: getMedia, remove: deleteMedia },
+    media: {
+      put: putMedia,
+      get: getMedia,
+      remove: deleteMedia,
+      async copy(from, to) {
+        const blob = await getMedia(from);
+        if (!blob) throw new Error('That clip is not in this browser.');
+        await putMedia(to, blob);
+      }
+    },
     signal(room, onMessage): SignalChannel {
       // Two tabs of the same browser can call each other in the demo; across devices needs the backend.
       if (typeof BroadcastChannel === 'undefined') return { send() {}, close() {} };
@@ -113,7 +125,8 @@ export function createLocalBackend(): Backend {
       await clearMedia();
       await withLock(() => commit(() => ({ ok: true, state: createSeed(now()), message: 'Demo reset.' })));
     },
-    async replaceState(state) {
+    async replaceState(loaded) {
+      const state = upgrade(loaded);
       if (!isValidState(state, STATE_VERSION)) return { ok: false, message: 'That file is not a saved CMO Training demo (or it is from another version).' };
       return withLock(() => commit(() => ({ ok: true, state, message: 'Demo data loaded.' })));
     }

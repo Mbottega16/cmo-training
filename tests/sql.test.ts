@@ -297,3 +297,25 @@ test('invite codes expire after 14 days, and 10 wrong guesses in an hour lock th
   assert.match((await rpc(GUESSER, 'claim_invite', [fresh.code])).message!, /Too many/, 'locked out even with a right code');
   assert.equal((await as(GUESSER, 'select * from invite_attempts')).length, 0, 'attempt log is private');
 });
+
+test('templates: only the coach and the owner see or change them, and their files are staff only', async () => {
+  await admin(`insert into templates (id, title, category, video_key) values ('t1', 'Two-ball pound', 'Ball Handling', 'templates/t1')`);
+  assert.equal((await as(COACH, 'select * from templates')).length, 1);
+  assert.equal((await as(OWNER, 'select * from templates')).length, 1);
+  assert.equal((await as(JORDAN, 'select * from templates')).length, 0, 'athletes never see templates');
+  // A fresh sign-up with no invite (STRANGER became a coach in an earlier test).
+  const NEWCOMER = '00000000-0000-0000-0000-000000000010';
+  await admin(`insert into auth.users (id, email) values ($1, 'newcomer@example.com')`, [NEWCOMER]);
+  assert.equal((await as(NEWCOMER, 'select * from templates')).length, 0, 'signed up without an invite: nothing');
+  assert.equal((await as(null, 'select * from templates')).length, 0);
+  await assert.rejects(as(JORDAN, `insert into templates (id, title, category, video_key) values ('t2', 'Mine', 'Defense', 'templates/t2')`));
+  await as(JORDAN, 'delete from templates');
+  assert.equal((await admin('select count(*)::int as n from templates'))[0].n, 1, "an athlete's delete changes nothing");
+  await as(COACH, `insert into templates (id, title, category, video_key) values ('t3', 'Closeouts', 'Defense', 'templates/t3')`);
+  await assert.rejects(as(COACH, `insert into templates (id, title, category, video_key) values ('t4', 'Bad', 'Defense', 'films/p1/x.mp4')`), 'clips must live under templates/');
+
+  await admin(`insert into storage.objects (bucket_id, name) values ('media', 'templates/t1'), ('media', 'templates/p1/x.mp4'), ('media', 'memos/p1/m.webm')`);
+  const jordan = (await as<{ name: string }>(JORDAN, 'select name from storage.objects')).map(r => r.name).sort();
+  assert.deepEqual(jordan, ['films/p1/a.mp4', 'memos/p1/m.webm'], 'own films and memos only: not even a templates/ folder named after the athlete');
+  assert.equal((await as(COACH, `select name from storage.objects where name like 'templates/%'`)).length, 2);
+});

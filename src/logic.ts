@@ -16,6 +16,7 @@ import type {
   Player,
   Settings,
   Stroke,
+  TemplateClip,
   TrainingSession,
   VoiceNote
 } from './types';
@@ -236,6 +237,8 @@ export type Command =
   | { type: 'film.frame.clear'; filmId: string; time: number }
   | { type: 'film.memo.add'; filmId: string; memo: Omit<VoiceNote, 'id'> }
   | { type: 'film.memo.delete'; filmId: string; memoId: string }
+  | { type: 'template.add'; template: TemplateClip }
+  | { type: 'template.remove'; templateId: string }
   | { type: 'player.add'; player: NewPlayer }
   | { type: 'player.update'; id: string; patch: Partial<Pick<Player, 'name' | 'level' | 'focusAreas' | 'phone' | 'email' | 'xp'>> }
   | { type: 'player.credits'; id: string; delta: number }
@@ -265,6 +268,37 @@ export function weeklyStarts(first: Date, weeks: number): Date[] {
     { length: count },
     (_, w) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + 7 * w, first.getHours(), first.getMinutes(), first.getSeconds(), first.getMilliseconds())
   );
+}
+
+// ---- Template library: the coach's teaching clips, cycled in order ----
+
+/** Drill categories offered for homework and templates. The coach can also type their own. */
+export const DRILL_CATEGORIES = ['Ball Handling', 'Shooting Mechanics', 'Finishing & Footwork', 'Decision Making / Reads', 'Conditioning & Agility', 'Defense'];
+
+/** Why a template can't be saved, or null. Uploaded clips live under templates/ (the backend checks this too). */
+export function validTemplate(t: TemplateClip): string | null {
+  if (!t.title.trim()) return 'Give the template a title.';
+  if (t.title.trim().length > 120) return 'Keep the title under 120 characters.';
+  if (!t.category.trim()) return 'Pick a category.';
+  if (t.category.trim().length > 60) return 'Keep the category under 60 characters.';
+  if (!t.videoUrl && !t.videoKey) return 'Add a clip first.';
+  if (t.videoKey && !t.videoKey.startsWith('templates/')) return 'That clip is not in the template library.';
+  return null;
+}
+
+/** The place `step` clips away in a list of `count`, wrapping round both ends, so the rotation never stops. */
+export function cycleIndex(count: number, current: number, step: 1 | -1): number {
+  if (count <= 0) return 0;
+  return (((current + step) % count) + count) % count;
+}
+
+/** Categories in use with how many clips each has: the standard drill categories first, then the coach's own A–Z. */
+export function templateCategories(templates: TemplateClip[]): { name: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const t of templates) counts.set(t.category, (counts.get(t.category) ?? 0) + 1);
+  const standard = DRILL_CATEGORIES.filter(c => counts.has(c));
+  const own = [...counts.keys()].filter(c => !DRILL_CATEGORIES.includes(c)).sort((a, b) => a.localeCompare(b));
+  return [...standard, ...own].map(name => ({ name, count: counts.get(name)! }));
 }
 
 export function validSession(s: NewSession): string | null {
@@ -317,6 +351,18 @@ export function applyCommand(state: DemoState, cmd: Command, now: Date): Result 
       return patchFilm(state, cmd.filmId, f => ({ ...f, voiceNotes: [...f.voiceNotes, { ...cmd.memo, id: uid('v') }] }));
     case 'film.memo.delete':
       return patchFilm(state, cmd.filmId, f => ({ ...f, voiceNotes: f.voiceNotes.filter(v => v.id !== cmd.memoId) }));
+    case 'template.add': {
+      const problem = validTemplate(cmd.template);
+      if (problem) return fail(state, problem);
+      if (state.templates.some(t => t.id === cmd.template.id)) return fail(state, 'That template is already in the library.');
+      const template = { ...cmd.template, title: cmd.template.title.trim(), category: cmd.template.category.trim() };
+      return ok({ ...state, templates: [...state.templates, template] }, `“${template.title}” added to templates.`);
+    }
+    case 'template.remove': {
+      const gone = state.templates.find(t => t.id === cmd.templateId);
+      if (!gone) return fail(state, 'That template no longer exists.');
+      return ok({ ...state, templates: state.templates.filter(t => t.id !== cmd.templateId) }, `“${gone.title}” removed.`);
+    }
     case 'player.add': {
       if (!cmd.player.name.trim()) return fail(state, 'Give the athlete a name.');
       const player: Player = { ...cmd.player, id: uid('p'), name: cmd.player.name.trim(), creditsRemaining: clampInt(cmd.player.creditsRemaining ?? 0, 0, 500), xp: 0 };
@@ -387,6 +433,15 @@ const TOOLS = ['pen', 'arrow', 'circle'];
 const REASONS = [undefined, 'coach', 'expired', 'refilled'];
 const point = (p: unknown) => isObj(p) && num(p.x) && num(p.y);
 
+/**
+ * Brings saved demo data from the version before up to date, so nobody loses their demo work. Version 4 had no
+ * template library, so it gets `demoTemplates`. Anything else comes back unchanged (and isValidState decides).
+ */
+export function upgradeSaved(value: unknown, demoTemplates: TemplateClip[]): unknown {
+  if (!isObj(value) || value.version !== 4 || value.templates !== undefined) return value;
+  return { ...value, version: 5, templates: demoTemplates };
+}
+
 /** A saved state is only trusted if every record has the shape this version expects. */
 export function isValidState(value: unknown, version: number): value is DemoState {
   if (!isObj(value) || value.version !== version || !date(value.seededAt)) return false;
@@ -404,6 +459,10 @@ export function isValidState(value: unknown, version: number): value is DemoStat
       list(f.notes, n => str(n.id) && num(n.timestamp) && str(n.text) && str(n.author)) &&
       list(f.voiceNotes, n => str(n.id) && num(n.timestamp) && num(n.duration) && str(n.mediaKey)) &&
       list(f.drawings, d => str(d.id) && num(d.timestamp) && list(d.strokes, s => str(s.id) && TOOLS.includes(s.tool as string) && str(s.color) && Array.isArray(s.points) && s.points.every(point)))
+    ) &&
+    list(v.templates, t =>
+      str(t.id) && str(t.title) && str(t.category) && date(t.addedAt) &&
+      (t.videoUrl === undefined || str(t.videoUrl)) && (t.videoKey === undefined || str(t.videoKey)) && (t.videoUrl !== undefined || t.videoKey !== undefined)
     ) &&
     list(v.coachNotes, n => str(n.id) && str(n.playerId) && str(n.text) && date(n.createdAt)) &&
     isObj(v.notifyPrefs) &&

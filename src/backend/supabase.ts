@@ -1,9 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { DemoState, FilmReview } from '../types';
 import type { AuthApi, Backend, CommandResult, Profile, Role, SignalChannel } from './types';
-import { applyCommand, validSession, type Command } from '../logic';
+import { applyCommand, validSession, validTemplate, type Command } from '../logic';
 import { createSeed } from '../seed';
-import { filmToRow, rowToFilm, rowsToState, sessionToRow, settingsToRow, type Rows } from './mapping';
+import { filmToRow, rowToFilm, rowsToState, sessionToRow, settingsToRow, templateToRow, type Rows } from './mapping';
 import { now } from '../clock';
 
 const okResult = (message = ''): CommandResult => ({ ok: true, message });
@@ -19,23 +19,24 @@ function friendly(error: { message?: string; code?: string } | null | undefined)
 /** The real backend: Supabase (free plan). Rules run in Postgres functions; row-level security decides who sees what. */
 export function createSupabaseBackend(url: string, anonKey: string): Backend {
   const sb: SupabaseClient = createClient(url, anonKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'cmo-training-auth' } });
-  let current: DemoState = { ...createSeed(now()), players: [], sessions: [], bookings: [], homework: [], films: [], coachNotes: [], notifyPrefs: {} };
+  let current: DemoState = { ...createSeed(now()), players: [], sessions: [], bookings: [], homework: [], films: [], templates: [], coachNotes: [], notifyPrefs: {} };
   const listeners = new Set<(s: DemoState) => void>();
   const errorListeners = new Set<(m: string) => void>();
 
   async function load(): Promise<void> {
-    const [settings, players, sessions, bookings, homework, films, coachNotes, notifyPrefs, spots] = await Promise.all([
+    const [settings, players, sessions, bookings, homework, films, templates, coachNotes, notifyPrefs, spots] = await Promise.all([
       sb.from('settings').select('*').eq('id', 1).maybeSingle(),
       sb.from('players').select('*').order('created_at'),
       sb.from('sessions').select('*').order('start_at'),
       sb.from('bookings').select('*'),
       sb.from('homework').select('*').order('assigned_at', { ascending: false }),
       sb.from('films').select('*').order('uploaded_at', { ascending: false }),
+      sb.from('templates').select('*').order('added_at'),
       sb.from('coach_notes').select('*').order('created_at'),
       sb.from('notify_prefs').select('*'),
       sb.rpc('spots_left')
     ]);
-    const firstError = [settings, players, sessions, bookings, homework, films, coachNotes, notifyPrefs, spots].find(r => r.error)?.error;
+    const firstError = [settings, players, sessions, bookings, homework, films, templates, coachNotes, notifyPrefs, spots].find(r => r.error)?.error;
     if (firstError) throw firstError;
     const rows: Rows = {
       settings: settings.data,
@@ -44,6 +45,7 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       bookings: bookings.data ?? [],
       homework: homework.data ?? [],
       films: films.data ?? [],
+      templates: templates.data ?? [],
       coachNotes: coachNotes.data ?? [],
       notifyPrefs: notifyPrefs.data ?? [],
       spots: (spots.data as Rows['spots']) ?? []
@@ -133,6 +135,19 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       case 'film.memo.delete':
         result = await editFilm(cmd);
         break;
+      case 'template.add': {
+        const problem = validTemplate(cmd.template);
+        if (problem) return failResult(problem);
+        const title = cmd.template.title.trim();
+        const row = templateToRow({ ...cmd.template, title, category: cmd.template.category.trim() });
+        result = await write(sb.from('templates').insert(row), `“${title}” added to templates.`);
+        break;
+      }
+      case 'template.remove': {
+        const gone = current.templates.find(t => t.id === cmd.templateId);
+        result = await write(sb.from('templates').delete().eq('id', cmd.templateId), gone ? `“${gone.title}” removed.` : 'Template removed.');
+        break;
+      }
       case 'player.add': {
         if (!cmd.player.name.trim()) return failResult('Give the athlete a name.');
         result = await write(
@@ -271,6 +286,11 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       },
       async remove(key) {
         await sb.storage.from('media').remove([key]);
+      },
+      async copy(from, to) {
+        // Server-side copy: the coach's phone doesn't download and re-upload the clip.
+        const { error } = await sb.storage.from('media').copy(from, to);
+        if (error) throw new Error(friendly(error));
       },
       async getUrl(key) {
         try {

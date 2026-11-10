@@ -7,10 +7,7 @@ import type { DrawTool, FilmReview, Point, Stroke } from '../types';
 import type { AppStore } from '../store';
 import { findFrame, uid } from '../logic';
 import { now as clockNow } from '../clock';
-import { pageUrl } from '../router';
-
-/** Sample clips are stored relative to the site root; pages live in sub-folders (/coach/, /athlete/). */
-const resolveClip = (u: string) => (/^(https?:|blob:|data:)/.test(u) ? u : pageUrl('') + u.replace(/^\.\//, ''));
+import { useClipSource } from '../clips';
 import { formatSecs, useNow } from '../format';
 import { AthletePicker } from './ui';
 
@@ -85,8 +82,8 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
   const film: FilmReview | undefined = films.find(f => f.id === selectedFilmId) ?? films[0];
   const filmId = film?.id;
 
-  const [videoSrc, setVideoSrc] = useState<string | undefined>(undefined);
-  const [videoError, setVideoError] = useState<string | null>(null);
+  const source = useClipSource(media, film);
+  const videoSrc = source.src;
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -98,12 +95,6 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [playingMemo, setPlayingMemo] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  /** Bumped to fetch a fresh signed link for a streamed clip. The links last 2 hours. */
-  const [linkRefresh, setLinkRefresh] = useState(0);
-  /** The clip whose link was refreshed after an error and has not loaded since, so a broken clip refreshes only once. */
-  const refreshedKey = useRef<string | null>(null);
-  /** Where to continue after a refreshed link loads. */
-  const resumeAt = useRef(0);
   const now = useNow(isRecording ? 250 : 5000);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -121,80 +112,12 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
   // A new athlete starts on their first film.
   useEffect(() => setSelectedFilmId(null), [athleteId]);
 
-  // Resolve the video: a web sample, or a clip stored in this browser.
+  // A new clip (or a fresh link for the same clip) starts paused at 0:00. useClipSource loads the video itself.
   useEffect(() => {
-    setVideoError(null);
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-    if (!film) {
-      setVideoSrc(undefined);
-      return;
-    }
-    if (film.videoUrl) {
-      setVideoSrc(resolveClip(film.videoUrl));
-      return;
-    }
-    if (!film.videoKey) {
-      setVideoSrc(undefined);
-      return;
-    }
-    const videoKey = film.videoKey;
-    let cancelled = false;
-    let url: string | undefined;
-    setVideoSrc(undefined);
-
-    (async () => {
-      try {
-        if (media.getUrl) {
-          const directUrl = await media.getUrl(videoKey);
-          if (cancelled) return;
-          if (directUrl) {
-            setVideoSrc(directUrl);
-            return;
-          }
-        }
-        const blob = await media.get(videoKey);
-        if (cancelled) return;
-        if (!blob) {
-          setVideoError('This clip was saved in a different browser, or the browser cleared it. Load the file again.');
-          return;
-        }
-        url = URL.createObjectURL(blob);
-        setVideoSrc(url);
-      } catch {
-        if (!cancelled) setVideoError('This browser could not open its saved clips.');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (url) URL.revokeObjectURL(url);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filmId, film?.videoUrl, film?.videoKey, linkRefresh]);
-
-  const onVideoError = () => {
-    if (!videoSrc) return;
-    const key = film?.videoKey;
-    // A streamed clip's signed link has probably run out: get a fresh one once, then carry on from the same spot.
-    if (key && !film?.videoUrl && /^https?:/.test(videoSrc) && refreshedKey.current !== key) {
-      refreshedKey.current = key;
-      resumeAt.current = videoRef.current?.currentTime ?? 0;
-      setLinkRefresh(n => n + 1);
-      return;
-    }
-    setVideoError('This video could not load. Check the connection, or load a clip from this device.');
-  };
-
-  const onVideoLoaded = (video: HTMLVideoElement) => {
-    setDuration(video.duration);
-    refreshedKey.current = null;
-    if (resumeAt.current > 0) {
-      video.currentTime = Math.min(resumeAt.current, video.duration || resumeAt.current);
-      resumeAt.current = 0;
-    }
-  };
+  }, [filmId, videoSrc]);
 
   // Stop any recording or playback when leaving the studio.
   useEffect(
@@ -254,7 +177,7 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
     const v = videoRef.current;
     if (!v) return;
     if (v.paused || v.ended) {
-      v.play().catch(() => setVideoError('The video could not play. Tap play again, or load a different clip.'));
+      v.play().catch(() => source.report('The video could not play. Tap play again, or load a different clip.'));
     } else {
       v.pause();
     }
@@ -554,11 +477,14 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
                 src={videoSrc}
                 onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
                 onSeeked={e => setCurrentTime(e.currentTarget.currentTime)}
-                onLoadedMetadata={e => onVideoLoaded(e.currentTarget)}
+                onLoadedMetadata={e => {
+                  setDuration(e.currentTarget.duration);
+                  source.onLoaded(e.currentTarget);
+                }}
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
                 onEnded={() => setIsPlaying(false)}
-                onError={onVideoError}
+                onError={e => source.onError(e.currentTarget)}
                 className="absolute inset-0 w-full h-full object-contain"
                 playsInline
                 preload="metadata"
@@ -580,18 +506,21 @@ export const FilmBreakdownStudio: React.FC<FilmBreakdownStudioProps> = ({ store,
                   {visibleFrame.strokes.length} drawing{visibleFrame.strokes.length === 1 ? '' : 's'} on this frame
                 </div>
               )}
-              {videoError && (
+              {source.error && (
                 <div className="absolute inset-x-0 bottom-0 z-20 bg-black/80 text-xs text-orange-200 px-3 py-2" role="alert">
-                  {videoError}
+                  {source.error}
                 </div>
               )}
             </div>
 
-            {film.videoUrl && (
-              <p className="px-3 py-2 text-[11px] text-slate-400 border-t border-brand-border">
-                Sample animated play for practising the tools. {isCoach && 'Use “Load film” to try it on real game film.'}
-              </p>
-            )}
+            <div className="px-3 py-2 border-t border-brand-border">
+              <h3 className="text-sm font-semibold text-white break-words">{film.title}</h3>
+              {film.videoUrl && (
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Sample animated play for practising the tools. {isCoach && 'Use “Load film” to try it on real game film.'}
+                </p>
+              )}
+            </div>
 
             <div className="p-3 bg-brand-surface border-t border-brand-border flex flex-wrap items-center justify-between gap-3 text-xs">
               {isCoach && (

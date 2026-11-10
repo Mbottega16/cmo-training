@@ -1,7 +1,10 @@
 import type { DemoState, Booking, Settings, TrainingSession } from './types';
 
-/** Bump when the saved shape changes; older saved data is replaced with a fresh seed. */
-export const STATE_VERSION = 4;
+/**
+ * Bump when the saved shape changes. local.ts upgrades the version before it (4 → 5 adds the template library);
+ * anything older is replaced with a fresh seed.
+ */
+export const STATE_VERSION = 5;
 
 export const DEFAULT_SETTINGS: Settings = {
   lateCancelHours: 6,
@@ -224,6 +227,16 @@ export function createSeed(now: Date = new Date()): DemoState {
             ]
           }
         ]
+      }
+    ],
+    // One template so the demo's library isn't empty. The coach's own clips replace it on the real backend.
+    templates: [
+      {
+        id: 't1',
+        title: 'Pick & roll reads (animated diagram)',
+        category: 'Decision Making / Reads',
+        videoUrl: './samples/pick-and-roll.mp4',
+        addedAt: iso(t - 26 * HOUR)
       }
     ],
     coachNotes: [

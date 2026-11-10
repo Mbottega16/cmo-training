@@ -19,6 +19,9 @@ export interface MediaStore {
   put(key: string, blob: Blob): Promise<void>;
   get(key: string): Promise<Blob | undefined>;
   remove(key: string): Promise<void>;
+  /** Copies a file inside the store (the backend copies on the server, so nothing re-uploads). */
+  copy(from: string, to: string): Promise<void>;
+  /** Backend only: a short-lived link the video can stream from. */
   getUrl?(key: string): Promise<string | undefined>;
 }
 

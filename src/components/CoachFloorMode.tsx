@@ -2,11 +2,9 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Check, X, Clock, MapPin, Dumbbell, Send, Users } from 'lucide-react';
 import type { Player } from '../types';
 import type { AppStore } from '../store';
-import { attendanceWindow, confirmedBookings, sessionPhase } from '../logic';
+import { attendanceWindow, confirmedBookings, DRILL_CATEGORIES, sessionPhase } from '../logic';
 import { formatSessionTime, plural, sessionTypeLabel, useNow } from '../format';
 import { Avatar, Modal, Toast, XpBadge } from './ui';
-
-const DRILL_CATEGORIES = ['Ball Handling', 'Shooting Mechanics', 'Finishing & Footwork', 'Decision Making / Reads', 'Conditioning & Agility', 'Defense'];
 
 interface DrillPreset {
   title: string;

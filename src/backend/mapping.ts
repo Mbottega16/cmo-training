@@ -1,5 +1,5 @@
 /** Converts Supabase rows (snake_case, one table each) into the app's state shape, and back. Pure; unit-tested. */
-import type { Booking, DemoState, FilmReview, NotifyPrefs, Player, Settings, TrainingSession } from '../types';
+import type { Booking, DemoState, FilmReview, NotifyPrefs, Player, Settings, TemplateClip, TrainingSession } from '../types';
 import { DEFAULT_SETTINGS, STATE_VERSION } from '../seed';
 
 type Row = Record<string, any>;
@@ -11,6 +11,8 @@ export interface Rows {
   bookings: Row[];
   homework: Row[];
   films: Row[];
+  /** Staff only: row-level security returns none to athletes. */
+  templates: Row[];
   coachNotes: Row[];
   notifyPrefs: Row[];
   spots: Row[];
@@ -129,6 +131,15 @@ export function filmToRow(f: FilmReview): Row {
   };
 }
 
+export function rowToTemplate(r: Row): TemplateClip {
+  return { id: r.id, title: r.title, category: r.category ?? '', videoKey: r.video_key, addedAt: iso(r.added_at)! };
+}
+
+/** Only uploaded clips go to the backend; the demo's sample template stays in the demo. */
+export function templateToRow(t: TemplateClip): Row {
+  return { id: t.id, title: t.title, category: t.category, video_key: t.videoKey ?? null, added_at: t.addedAt };
+}
+
 export function rowsToState(rows: Rows): DemoState {
   const notifyPrefs: Record<string, NotifyPrefs> = {};
   for (const r of rows.notifyPrefs) notifyPrefs[r.player_id] = { sms: !!r.sms, email: !!r.email, push: !!r.push };
@@ -151,6 +162,7 @@ export function rowsToState(rows: Rows): DemoState {
       completed: !!r.completed
     })),
     films: rows.films.map(rowToFilm),
+    templates: rows.templates.map(rowToTemplate),
     coachNotes: rows.coachNotes.map(r => ({ id: r.id, playerId: r.player_id, text: r.text, createdAt: iso(r.created_at)! })),
     notifyPrefs,
     settings: rowsToSettings(rows.settings),
